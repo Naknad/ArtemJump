@@ -1,0 +1,89 @@
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: #23262b;
+  overflow: hidden;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#wrap {
+  position: relative;
+}
+
+#game {
+  display: block;
+  border-radius: 10px;
+  box-shadow: 0 8px 40px rgba(0, 0, 0, 0.5);
+  touch-action: none;
+}
+
+#hud {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  justify-content: space-between;
+  padding: 10px 14px;
+  pointer-events: none;
+  color: #4a4237;
+  font-weight: 700;
+  font-size: clamp(16px, 4vmin, 24px);
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+
+.overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  text-align: center;
+  background: rgba(246, 241, 227, 0.9);
+  border-radius: 10px;
+  color: #3c352b;
+  padding: 20px;
+}
+
+.overlay.hidden { display: none; }
+
+.overlay h1 {
+  margin: 0;
+  font-size: clamp(28px, 8vmin, 48px);
+  letter-spacing: 1px;
+}
+
+.overlay p {
+  margin: 0;
+  font-size: clamp(14px, 3.5vmin, 20px);
+}
+
+.overlay .hint { color: #7a7060; }
+
+.overlay button {
+  font: inherit;
+  font-size: clamp(18px, 4.5vmin, 26px);
+  font-weight: 700;
+  padding: 12px 40px;
+  border: none;
+  border-radius: 999px;
+  background: #6fbf44;
+  color: #fff;
+  cursor: pointer;
+  box-shadow: 0 4px 0 #4c8b2b;
+}
+
+.overlay button:active {
+  transform: translateY(3px);
+  box-shadow: 0 1px 0 #4c8b2b;
+}

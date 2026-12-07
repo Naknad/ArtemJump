@@ -1,0 +1,10 @@
+{
+  "name": "artemjump",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Doodle Jump clone with Artem sprite, LAN-only web game",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  }
+}
