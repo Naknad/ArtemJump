@@ -21,9 +21,24 @@
   const overEl = document.getElementById('gameover');
   const finalScoreEl = document.getElementById('finalScore');
   const finalBestEl = document.getElementById('finalBest');
+  const finalTotalEl = document.getElementById('finalTotal');
+  const unlockNoteEl = document.getElementById('unlockNote');
+  const boardEl = document.getElementById('board');
+  const boardBodyEl = document.getElementById('boardBody');
+  const boardEmptyEl = document.getElementById('boardEmpty');
+  const totalLineEl = document.getElementById('totalLine');
+  const unlockHintEl = document.getElementById('unlockHint');
+  const nameInputEl = document.getElementById('nameInput');
+  const charBtns = {
+    artem: document.getElementById('charArtem'),
+    vasya: document.getElementById('charVasya'),
+  };
 
-  let sprite = null; // { canvas, w, h } — обработанный Artem.png
+  const sprites = { artem: null, vasya: null }; // обработанные спрайты из resources/
   let playerW = 30;
+  let character = loadChar();
+  let me = { ip: null, name: null, best: 0, total: 0, games: 0, vasyaUnlocked: false, unlockAt: 2000 };
+  let runSession = null; // Promise<token|null> текущей игры
 
   let state = 'menu'; // menu | playing | over
   let player, platforms, cameraY, topY, best, meters;
@@ -47,6 +62,20 @@
     try {
       localStorage.setItem('artemjump.best', String(value));
     } catch (e) { /* приватный режим — рекорд живёт до перезагрузки */ }
+  }
+
+  function loadChar() {
+    try {
+      return localStorage.getItem('artemjump.char') === 'vasya' ? 'vasya' : 'artem';
+    } catch (e) {
+      return 'artem';
+    }
+  }
+
+  function saveChar(value) {
+    try {
+      localStorage.setItem('artemjump.char', value);
+    } catch (e) { /* приватный режим */ }
   }
 
   function rand(min, max) {
@@ -122,16 +151,159 @@
     return { canvas: out, w: cw, h: ch };
   }
 
-  const img = new Image();
-  img.onload = () => {
-    try {
-      sprite = processSprite(img);
-    } catch (e) {
-      sprite = null;
+  function currentSprite() {
+    return sprites[character];
+  }
+
+  function recalcPlayerW() {
+    const s = currentSprite();
+    if (s) playerW = PLAYER_H * (s.w / s.h);
+  }
+
+  function loadSprite(name, src) {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        sprites[name] = processSprite(img);
+      } catch (e) {
+        sprites[name] = null;
+      }
+      if (name === character) recalcPlayerW();
+      renderCharButtons();
+    };
+    img.src = src;
+  }
+  loadSprite('artem', 'resources/Artem.png');
+  loadSprite('vasya', 'resources/Vasya.png');
+
+  // --- Сервер: общий счёт, рекорды, разблокировка Васи ---
+
+  function api(path, options) {
+    return fetch(path, options).then((r) => {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    });
+  }
+
+  function postJson(path, obj) {
+    return api(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(obj),
+    });
+  }
+
+  function applyMe(data) {
+    me = data;
+    if (!me.vasyaUnlocked && character === 'vasya') {
+      character = 'artem';
+      saveChar(character);
+      recalcPlayerW();
     }
-    if (sprite) playerW = PLAYER_H * (sprite.w / sprite.h);
-  };
-  img.src = 'Artem.png';
+    if (me.best > best) {
+      best = me.best;
+      saveBest(best);
+      bestEl.textContent = 'Рекорд: ' + best;
+    }
+    renderMenu();
+  }
+
+  function renderMenu() {
+    totalLineEl.textContent = 'Общий счёт: ' + me.total;
+    unlockHintEl.textContent = me.vasyaUnlocked
+      ? 'Вася открыт — выбирай персонажа!'
+      : `Вася откроется на ${me.unlockAt} очков (сейчас ${me.total})`;
+    if (document.activeElement !== nameInputEl) nameInputEl.value = me.name || '';
+    renderCharButtons();
+  }
+
+  function renderCharButtons() {
+    for (const name of ['artem', 'vasya']) {
+      const btn = charBtns[name];
+      btn.classList.toggle('selected', character === name);
+      const locked = name === 'vasya' && !me.vasyaUnlocked;
+      btn.classList.toggle('locked', locked);
+      btn.querySelector('.char-label').textContent = name === 'vasya' && locked ? 'Вася 🔒' : (name === 'vasya' ? 'Вася' : 'Артём');
+      const holder = btn.querySelector('.char-thumb');
+      holder.textContent = '';
+      const s = sprites[name];
+      if (s) {
+        const c = document.createElement('canvas');
+        const th = 56;
+        c.width = Math.max(1, Math.round(th * (s.w / s.h)));
+        c.height = th;
+        c.getContext('2d').drawImage(s.canvas, 0, 0, c.width, th);
+        holder.appendChild(c);
+      } else {
+        holder.textContent = '🙂';
+      }
+    }
+  }
+
+  function selectChar(name) {
+    if (name === 'vasya' && !me.vasyaUnlocked) return;
+    character = name;
+    saveChar(name);
+    recalcPlayerW();
+    renderCharButtons();
+  }
+
+  charBtns.artem.addEventListener('click', () => selectChar('artem'));
+  charBtns.vasya.addEventListener('click', () => selectChar('vasya'));
+
+  nameInputEl.addEventListener('change', () => {
+    postJson('/api/name', { name: nameInputEl.value.trim() })
+      .then((d) => { me.name = d.name; })
+      .catch(() => {});
+  });
+
+  function openBoard() {
+    menuEl.classList.add('hidden');
+    overEl.classList.add('hidden');
+    boardEl.classList.remove('hidden');
+    boardBodyEl.textContent = '';
+    boardEmptyEl.textContent = 'Пока пусто — сыграй первым!';
+    boardEmptyEl.classList.add('hidden');
+    api('/api/leaderboard')
+      .then((data) => {
+        if (!data.leaders.length) {
+          boardEmptyEl.classList.remove('hidden');
+          return;
+        }
+        for (const row of data.leaders) {
+          const tr = document.createElement('tr');
+          if (row.ip === data.you) tr.className = 'me';
+          [String(row.rank), row.name || row.ip, String(row.best), String(row.total)].forEach((text, i) => {
+            const td = document.createElement('td');
+            td.textContent = text;
+            if (i >= 2) td.className = 'num';
+            tr.appendChild(td);
+          });
+          boardBodyEl.appendChild(tr);
+        }
+      })
+      .catch(() => {
+        boardEmptyEl.textContent = 'Не удалось загрузить таблицу';
+        boardEmptyEl.classList.remove('hidden');
+      });
+  }
+
+  function closeBoard() {
+    boardEl.classList.add('hidden');
+    menuEl.classList.remove('hidden');
+    renderMenu();
+  }
+
+  document.getElementById('boardBtn').addEventListener('click', openBoard);
+  document.getElementById('boardClose').addEventListener('click', closeBoard);
+  document.getElementById('menuBtn').addEventListener('click', () => {
+    state = 'menu';
+    overEl.classList.add('hidden');
+    menuEl.classList.remove('hidden');
+    renderMenu();
+  });
+
+  api('/api/me').then(applyMe).catch(() => {});
 
   // --- Мир ---
 
@@ -190,9 +362,14 @@
 
   function start() {
     reset();
+    recalcPlayerW();
     state = 'playing';
     menuEl.classList.add('hidden');
     overEl.classList.add('hidden');
+    boardEl.classList.add('hidden');
+    runSession = api('/api/session', { method: 'POST' })
+      .then((d) => d.token)
+      .catch(() => null);
   }
 
   function gameOver() {
@@ -204,7 +381,24 @@
     }
     finalScoreEl.textContent = 'Счёт: ' + meters;
     finalBestEl.textContent = 'Рекорд: ' + best;
+    finalTotalEl.textContent = 'Общий счёт: ' + me.total;
+    unlockNoteEl.classList.add('hidden');
     overEl.classList.remove('hidden');
+
+    const score = meters;
+    const session = runSession;
+    runSession = null;
+    if (session) {
+      session.then((token) => {
+        if (!token) return;
+        const wasUnlocked = me.vasyaUnlocked;
+        return postJson('/api/score', { token, score }).then((data) => {
+          applyMe(data);
+          finalTotalEl.textContent = 'Общий счёт: ' + me.total;
+          if (!wasUnlocked && me.vasyaUnlocked) unlockNoteEl.classList.remove('hidden');
+        });
+      }).catch(() => {});
+    }
   }
 
   // --- Управление ---
@@ -220,11 +414,12 @@
   }
 
   window.addEventListener('keydown', (e) => {
+    if (e.target && e.target.tagName === 'INPUT') return;
     if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space'].includes(e.code)) {
       e.preventDefault();
     }
     keys.add(e.code);
-    if ((e.code === 'Space' || e.code === 'Enter') && state !== 'playing') start();
+    if ((e.code === 'Space' || e.code === 'Enter') && state !== 'playing' && boardEl.classList.contains('hidden')) start();
   });
   window.addEventListener('keyup', (e) => keys.delete(e.code));
   window.addEventListener('blur', () => {
@@ -357,11 +552,12 @@
   function drawPlayer() {
     const x = player.x;
     const y = player.y - cameraY;
+    const s = currentSprite();
     ctx.save();
     ctx.translate(x, y);
     ctx.scale(player.dir, 1);
-    if (sprite) {
-      ctx.drawImage(sprite.canvas, -playerW / 2, -PLAYER_H, playerW, PLAYER_H);
+    if (s) {
+      ctx.drawImage(s.canvas, -playerW / 2, -PLAYER_H, playerW, PLAYER_H);
     } else {
       ctx.fillStyle = '#6fbf44';
       rr(-playerW / 2, -PLAYER_H, playerW, PLAYER_H, 12);
@@ -441,5 +637,6 @@
 
   reset();
   fit();
+  renderMenu();
   requestAnimationFrame(frame);
 })();

@@ -47,15 +47,16 @@ body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 14px;
+  gap: clamp(8px, 2vmin, 14px);
   text-align: center;
-  background: rgba(246, 241, 227, 0.9);
+  background: rgba(246, 241, 227, 0.92);
   border-radius: 10px;
   color: #3c352b;
   padding: 20px;
+  overflow-y: auto;
 }
 
-.overlay.hidden { display: none; }
+.hidden { display: none; }
 
 .overlay h1 {
   margin: 0;
@@ -86,4 +87,107 @@ body {
 .overlay button:active {
   transform: translateY(3px);
   box-shadow: 0 1px 0 #4c8b2b;
+}
+
+.overlay button.small {
+  font-size: clamp(14px, 3.5vmin, 18px);
+  padding: 8px 26px;
+  background: #8a8172;
+  box-shadow: 0 3px 0 #6b6355;
+}
+
+.overlay button.small:active {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 #6b6355;
+}
+
+#charSelect {
+  display: flex;
+  gap: 12px;
+}
+
+.overlay button.char-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  font-size: clamp(13px, 3vmin, 16px);
+  padding: 8px 14px;
+  border: 2px solid transparent;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.65);
+  color: #3c352b;
+  box-shadow: none;
+}
+
+.overlay button.char-btn:active { transform: none; box-shadow: none; }
+
+.overlay button.char-btn.selected {
+  border-color: #6fbf44;
+  background: #fff;
+}
+
+.overlay button.char-btn.locked {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.char-thumb {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  height: 56px;
+  font-size: 32px;
+}
+
+.char-thumb canvas {
+  height: 56px;
+  width: auto;
+}
+
+.char-btn.locked .char-thumb canvas { filter: grayscale(1); }
+
+#nameInput {
+  font: inherit;
+  font-size: clamp(14px, 3.5vmin, 18px);
+  padding: 8px 14px;
+  border: 1px solid #c9bfa8;
+  border-radius: 10px;
+  background: #fff;
+  color: #3c352b;
+  text-align: center;
+  width: min(280px, 85%);
+}
+
+#boardTableWrap {
+  width: 100%;
+  max-height: 48vh;
+  overflow: auto;
+}
+
+#boardTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: clamp(13px, 3.2vmin, 17px);
+}
+
+#boardTable th,
+#boardTable td {
+  padding: 6px 8px;
+  text-align: left;
+  border-bottom: 1px solid rgba(120, 105, 80, 0.2);
+  white-space: nowrap;
+}
+
+#boardTable th {
+  position: sticky;
+  top: 0;
+  background: #f6f1e3;
+}
+
+#boardTable .num { text-align: right; }
+
+#boardTable tr.me td {
+  background: rgba(111, 191, 68, 0.25);
+  font-weight: 700;
 }

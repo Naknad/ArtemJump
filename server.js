@@ -3,90 +3,185 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const os = require('os');
+const { normalizeAddress, isLocalAddress, lanAddresses } = require('./lib/lan');
+const { createRateLimiter } = require('./lib/ratelimit');
+const { createStore, NAME_MAX } = require('./lib/store');
+const { createSessions } = require('./lib/sessions');
 
 const PORT = Number(process.env.PORT) || 3000;
+const UNLOCK_AT = 2000; // общий счёт, открывающий Васю
+const MAX_BODY = 1024; // байт; больше — 413, соединение рвётся
+const NAME_RE = /^[\p{L}\p{N} _.\-]{1,20}$/u;
 
 const FILES = {
   '/': { file: 'index.html', type: 'text/html; charset=utf-8' },
   '/index.html': { file: 'index.html', type: 'text/html; charset=utf-8' },
   '/style.css': { file: 'style.css', type: 'text/css; charset=utf-8' },
   '/game.js': { file: 'game.js', type: 'text/javascript; charset=utf-8' },
-  '/Artem.png': { file: 'Artem.png', type: 'image/png' },
+  '/resources/Artem.png': { file: 'resources/Artem.png', type: 'image/png' },
+  '/resources/Vasya.png': { file: 'resources/Vasya.png', type: 'image/png' },
 };
 
-function normalizeAddress(addr) {
-  if (!addr) return '';
-  let a = addr.toLowerCase();
-  if (a.startsWith('::ffff:')) a = a.slice(7);
-  return a;
+function sendJson(res, status, obj, extraHeaders) {
+  res.writeHead(status, Object.assign({
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  }, extraHeaders));
+  res.end(JSON.stringify(obj));
 }
 
-// Пускаем только loopback, приватные сети (RFC 1918), link-local и IPv6 ULA.
-function isLocalAddress(addr) {
-  const a = normalizeAddress(addr);
-  if (!a) return false;
-  if (a === '::1') return true;
-  if (/^fe[89ab]/.test(a)) return true; // fe80::/10
-  if (/^f[cd]/.test(a)) return true; // fc00::/7
-  const m = a.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (!m) return false;
-  const octets = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
-  if (octets.some((o) => o > 255)) return false;
-  const [o1, o2] = octets;
-  if (o1 === 127 || o1 === 10) return true;
-  if (o1 === 172 && o2 >= 16 && o2 <= 31) return true;
-  if (o1 === 192 && o2 === 168) return true;
-  if (o1 === 169 && o2 === 254) return true;
-  return false;
+function playerStats(ip, p) {
+  return {
+    ip,
+    name: p.name,
+    best: p.best,
+    total: p.total,
+    games: p.games,
+    vasyaUnlocked: p.total >= UNLOCK_AT,
+    unlockAt: UNLOCK_AT,
+  };
 }
 
-function lanAddresses() {
-  const result = [];
-  const ifaces = os.networkInterfaces();
-  for (const name of Object.keys(ifaces)) {
-    for (const iface of ifaces[name] || []) {
-      if (iface.family === 'IPv4' && !iface.internal && isLocalAddress(iface.address)) {
-        result.push(iface.address);
-      }
-    }
+// Читает и парсит JSON-тело с жёстким лимитом размера; ошибки отвечает сам.
+function readJsonBody(req, res, cb) {
+  const ct = req.headers['content-type'] || '';
+  if (!/^application\/json\b/i.test(ct)) {
+    sendJson(res, 415, { error: 'unsupported-media-type' });
+    return;
   }
-  return result;
+  let size = 0;
+  let finished = false;
+  const chunks = [];
+  req.on('data', (chunk) => {
+    if (finished) return;
+    size += chunk.length;
+    if (size > MAX_BODY) {
+      finished = true;
+      sendJson(res, 413, { error: 'body-too-large' });
+      req.destroy();
+      return;
+    }
+    chunks.push(chunk);
+  });
+  req.on('error', () => { finished = true; });
+  req.on('end', () => {
+    if (finished) return;
+    finished = true;
+    let obj;
+    try {
+      obj = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    } catch (e) {
+      sendJson(res, 400, { error: 'bad-json' });
+      return;
+    }
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+      sendJson(res, 400, { error: 'bad-json' });
+      return;
+    }
+    cb(obj);
+  });
 }
 
-function createServer() {
+function createServer({ dataFile = path.join(__dirname, 'data', 'scores.json') } = {}) {
+  const store = createStore(dataFile);
+  const sessions = createSessions();
+  const limitRead = createRateLimiter({ rate: 2, burst: 30 });
+  const limitSession = createRateLimiter({ rate: 0.2, burst: 5 });
+  const limitScore = createRateLimiter({ rate: 0.2, burst: 5 });
+  const limitName = createRateLimiter({ rate: 0.1, burst: 3 });
+
+  function handleApi(req, res, pathname, ip) {
+    if (pathname === '/api/me' && req.method === 'GET') {
+      if (!limitRead.allow(ip)) return sendJson(res, 429, { error: 'rate-limited' });
+      return sendJson(res, 200, playerStats(ip, store.touch(ip)));
+    }
+    if (pathname === '/api/leaderboard' && req.method === 'GET') {
+      if (!limitRead.allow(ip)) return sendJson(res, 429, { error: 'rate-limited' });
+      return sendJson(res, 200, { you: ip, unlockAt: UNLOCK_AT, leaders: store.leaderboard(10) });
+    }
+    if (pathname === '/api/session' && req.method === 'POST') {
+      if (!limitSession.allow(ip)) return sendJson(res, 429, { error: 'rate-limited' });
+      const token = sessions.issue(ip);
+      if (!token) return sendJson(res, 429, { error: 'too-many-sessions' });
+      return sendJson(res, 200, { token });
+    }
+    if (pathname === '/api/score' && req.method === 'POST') {
+      if (!limitScore.allow(ip)) return sendJson(res, 429, { error: 'rate-limited' });
+      return readJsonBody(req, res, (body) => {
+        const result = sessions.consume(body.token, ip, body.score);
+        if (!result.ok) {
+          const status = result.reason === 'bad-score' || result.reason === 'implausible' ? 400 : 403;
+          return sendJson(res, status, { error: result.reason });
+        }
+        const p = store.addScore(ip, body.score);
+        return sendJson(res, 200, Object.assign(playerStats(ip, p), { record: p.record }));
+      });
+    }
+    if (pathname === '/api/name' && req.method === 'POST') {
+      if (!limitName.allow(ip)) return sendJson(res, 429, { error: 'rate-limited' });
+      return readJsonBody(req, res, (body) => {
+        if (typeof body.name !== 'string') return sendJson(res, 400, { error: 'bad-name' });
+        const name = body.name.trim();
+        if (name.length > NAME_MAX || (name !== '' && !NAME_RE.test(name))) {
+          return sendJson(res, 400, { error: 'bad-name' });
+        }
+        const p = store.setName(ip, name === '' ? null : name);
+        return sendJson(res, 200, { name: p.name });
+      });
+    }
+    const known = ['/api/me', '/api/leaderboard', '/api/session', '/api/score', '/api/name'];
+    if (known.includes(pathname)) {
+      return sendJson(res, 405, { error: 'method-not-allowed' });
+    }
+    return sendJson(res, 404, { error: 'not-found' });
+  }
+
   return http.createServer((req, res) => {
-    if (!isLocalAddress(req.socket.remoteAddress)) {
-      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('403 Forbidden: only local network clients are allowed');
-      return;
-    }
-    if (req.method !== 'GET' && req.method !== 'HEAD') {
-      res.writeHead(405, { Allow: 'GET, HEAD' });
-      res.end();
-      return;
-    }
-    const pathname = (req.url || '/').split('?')[0];
-    const entry = FILES[pathname];
-    if (!entry) {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('404 Not Found');
-      return;
-    }
-    fs.readFile(path.join(__dirname, entry.file), (err, data) => {
-      if (err) {
-        res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
-        res.end('500 Internal Server Error');
+    try {
+      const ip = normalizeAddress(req.socket.remoteAddress);
+      if (!isLocalAddress(ip)) {
+        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('403 Forbidden: only local network clients are allowed');
         return;
       }
-      res.writeHead(200, {
-        'Content-Type': entry.type,
-        'Content-Length': data.length,
-        'Cache-Control': entry.file === 'Artem.png' ? 'public, max-age=3600' : 'no-cache',
-        'X-Content-Type-Options': 'nosniff',
+      const pathname = (req.url || '/').split('?')[0];
+      if (pathname.startsWith('/api/')) {
+        handleApi(req, res, pathname, ip);
+        return;
+      }
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.writeHead(405, { Allow: 'GET, HEAD' });
+        res.end();
+        return;
+      }
+      const entry = FILES[pathname];
+      if (!entry) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('404 Not Found');
+        return;
+      }
+      fs.readFile(path.join(__dirname, entry.file), (err, data) => {
+        if (err) {
+          res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('500 Internal Server Error');
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': entry.type,
+          'Content-Length': data.length,
+          'Cache-Control': entry.file.endsWith('.png') ? 'public, max-age=3600' : 'no-cache',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end(req.method === 'HEAD' ? undefined : data);
       });
-      res.end(req.method === 'HEAD' ? undefined : data);
-    });
+    } catch (e) {
+      console.error('server:', e);
+      if (!res.headersSent) {
+        res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+      }
+      res.end('500 Internal Server Error');
+    }
   });
 }
 
@@ -101,4 +196,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { isLocalAddress, createServer };
+module.exports = { isLocalAddress, createServer, UNLOCK_AT };

@@ -16,13 +16,39 @@
     <div id="menu" class="overlay">
       <h1>ArtemJump</h1>
       <p class="hint">Стрелки / A·D — движение.<br>На телефоне: жми левую или правую половину экрана.</p>
+      <div id="charSelect">
+        <button id="charArtem" class="char-btn selected" type="button">
+          <span class="char-thumb"></span><span class="char-label">Артём</span>
+        </button>
+        <button id="charVasya" class="char-btn locked" type="button">
+          <span class="char-thumb"></span><span class="char-label">Вася 🔒</span>
+        </button>
+      </div>
+      <p id="totalLine">Общий счёт: 0</p>
+      <p id="unlockHint" class="hint">Вася откроется на 2000 очков</p>
+      <input id="nameInput" type="text" maxlength="20" placeholder="Имя в таблице (необязательно)" autocomplete="off">
       <button id="startBtn" type="button">Играть</button>
+      <button id="boardBtn" class="small" type="button">Таблица рекордов</button>
     </div>
     <div id="gameover" class="overlay hidden">
       <h1>Игра окончена</h1>
       <p id="finalScore">Счёт: 0</p>
       <p id="finalBest">Рекорд: 0</p>
+      <p id="finalTotal">Общий счёт: 0</p>
+      <p id="unlockNote" class="hint hidden">Открыт новый персонаж — Вася!</p>
       <button id="restartBtn" type="button">Ещё раз</button>
+      <button id="menuBtn" class="small" type="button">Меню</button>
+    </div>
+    <div id="board" class="overlay hidden">
+      <h1>Рекорды</h1>
+      <div id="boardTableWrap">
+        <table id="boardTable">
+          <thead><tr><th>#</th><th>Игрок</th><th class="num">Рекорд</th><th class="num">Общий</th></tr></thead>
+          <tbody id="boardBody"></tbody>
+        </table>
+      </div>
+      <p id="boardEmpty" class="hint hidden">Пока пусто — сыграй первым!</p>
+      <button id="boardClose" class="small" type="button">Назад</button>
     </div>
   </div>
   <script src="game.js" defer></script>
