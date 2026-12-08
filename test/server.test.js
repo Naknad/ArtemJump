@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
-const { isLocalAddress } = require('../server.js');
+const { isLocalAddress, isLoopback } = require('../server.js');
 
 test('пускает loopback и приватные IPv4', () => {
   const allowed = [
@@ -47,5 +47,28 @@ test('блокирует публичные и некорректные адре
   ];
   for (const addr of denied) {
     assert.strictEqual(isLocalAddress(addr), false, String(addr));
+  }
+});
+
+test('isLoopback пускает только сам компьютер сервера', () => {
+  const allowed = ['127.0.0.1', '127.5.5.5', '::1', '::ffff:127.0.0.1'];
+  for (const addr of allowed) {
+    assert.strictEqual(isLoopback(addr), true, addr);
+  }
+  const denied = [
+    '10.0.0.1',
+    '192.168.1.50',
+    '172.16.0.1',
+    '169.254.1.1',
+    '::ffff:192.168.1.50',
+    'fe80::1',
+    'fc00::1',
+    '8.8.8.8',
+    '',
+    undefined,
+    null,
+  ];
+  for (const addr of denied) {
+    assert.strictEqual(isLoopback(addr), false, String(addr));
   }
 });

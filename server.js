@@ -3,13 +3,14 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { normalizeAddress, isLocalAddress, lanAddresses } = require('./lib/lan');
+const { normalizeAddress, isLocalAddress, isLoopback, lanAddresses } = require('./lib/lan');
 const { createRateLimiter } = require('./lib/ratelimit');
 const { createStore, NAME_MAX } = require('./lib/store');
 const { createSessions } = require('./lib/sessions');
+const { createSettings, DEFAULTS } = require('./lib/settings');
 
 const PORT = Number(process.env.PORT) || 3000;
-const UNLOCK_AT = 2000; // общий счёт, открывающий Васю
+const UNLOCK_AT = DEFAULTS.unlockAt; // порог по умолчанию; текущее значение живёт в settings
 const MAX_BODY = 1024; // байт; больше — 413, соединение рвётся
 const NAME_RE = /^[\p{L}\p{N} _.\-]{1,20}$/u;
 
@@ -18,8 +19,11 @@ const FILES = {
   '/index.html': { file: 'index.html', type: 'text/html; charset=utf-8' },
   '/style.css': { file: 'style.css', type: 'text/css; charset=utf-8' },
   '/game.js': { file: 'game.js', type: 'text/javascript; charset=utf-8' },
+  '/admin': { file: 'admin.html', type: 'text/html; charset=utf-8' },
+  '/admin.html': { file: 'admin.html', type: 'text/html; charset=utf-8' },
   '/resources/Artem.png': { file: 'resources/Artem.png', type: 'image/png' },
   '/resources/Vasya.png': { file: 'resources/Vasya.png', type: 'image/png' },
+  '/resources/Golden_Artem.png': { file: 'resources/Golden_Artem.png', type: 'image/png' },
 };
 
 function sendJson(res, status, obj, extraHeaders) {
@@ -31,15 +35,18 @@ function sendJson(res, status, obj, extraHeaders) {
   res.end(JSON.stringify(obj));
 }
 
-function playerStats(ip, p) {
+function playerStats(ip, p, unlockAt, goldenAt) {
   return {
     ip,
     name: p.name,
     best: p.best,
     total: p.total,
     games: p.games,
-    vasyaUnlocked: p.total >= UNLOCK_AT,
-    unlockAt: UNLOCK_AT,
+    vasyaUnlocked: p.total >= unlockAt,
+    unlockAt,
+    // best — максимум за всё время и в игре не убывает, поэтому раз открыт — навсегда.
+    goldenUnlocked: p.best >= goldenAt,
+    goldenAt,
   };
 }
 
@@ -83,9 +90,17 @@ function readJsonBody(req, res, cb) {
   });
 }
 
-function createServer({ dataFile = path.join(__dirname, 'data', 'scores.json') } = {}) {
+function createServer({
+  dataFile = path.join(__dirname, 'data', 'scores.json'),
+  settingsFile = path.join(__dirname, 'data', 'settings.json'),
+} = {}) {
   const store = createStore(dataFile);
-  const sessions = createSessions();
+  const settings = createSettings(settingsFile);
+  // Потолок правдоподобия следует за пружиной: |springV|/20 очк/с + запас
+  // (при значениях по умолчанию это ровно 65).
+  const sessions = createSessions({
+    scoreRate: () => Math.abs(settings.all().springV) / 20 + 2.5,
+  });
   const limitRead = createRateLimiter({ rate: 2, burst: 30 });
   const limitSession = createRateLimiter({ rate: 0.2, burst: 5 });
   const limitScore = createRateLimiter({ rate: 0.2, burst: 5 });
@@ -94,11 +109,17 @@ function createServer({ dataFile = path.join(__dirname, 'data', 'scores.json') }
   function handleApi(req, res, pathname, ip) {
     if (pathname === '/api/me' && req.method === 'GET') {
       if (!limitRead.allow(ip)) return sendJson(res, 429, { error: 'rate-limited' });
-      return sendJson(res, 200, playerStats(ip, store.touch(ip)));
+      const { unlockAt, goldenAt } = settings.all();
+      return sendJson(res, 200, playerStats(ip, store.touch(ip), unlockAt, goldenAt));
     }
     if (pathname === '/api/leaderboard' && req.method === 'GET') {
       if (!limitRead.allow(ip)) return sendJson(res, 429, { error: 'rate-limited' });
-      return sendJson(res, 200, { you: ip, unlockAt: UNLOCK_AT, leaders: store.leaderboard(10) });
+      return sendJson(res, 200, { you: ip, unlockAt: settings.all().unlockAt, leaders: store.leaderboard(10) });
+    }
+    if (pathname === '/api/config' && req.method === 'GET') {
+      if (!limitRead.allow(ip)) return sendJson(res, 429, { error: 'rate-limited' });
+      const { gravity, jumpV, springV, moveSpeed } = settings.all();
+      return sendJson(res, 200, { gravity, jumpV, springV, moveSpeed });
     }
     if (pathname === '/api/session' && req.method === 'POST') {
       if (!limitSession.allow(ip)) return sendJson(res, 429, { error: 'rate-limited' });
@@ -115,7 +136,8 @@ function createServer({ dataFile = path.join(__dirname, 'data', 'scores.json') }
           return sendJson(res, status, { error: result.reason });
         }
         const p = store.addScore(ip, body.score);
-        return sendJson(res, 200, Object.assign(playerStats(ip, p), { record: p.record }));
+        const { unlockAt, goldenAt } = settings.all();
+        return sendJson(res, 200, Object.assign(playerStats(ip, p, unlockAt, goldenAt), { record: p.record }));
       });
     }
     if (pathname === '/api/name' && req.method === 'POST') {
@@ -130,7 +152,57 @@ function createServer({ dataFile = path.join(__dirname, 'data', 'scores.json') }
         return sendJson(res, 200, { name: p.name });
       });
     }
-    const known = ['/api/me', '/api/leaderboard', '/api/session', '/api/score', '/api/name'];
+    // --- Админка: доступ только с loopback (гейт в основном обработчике) ---
+    if (pathname === '/api/admin/state' && req.method === 'GET') {
+      return sendJson(res, 200, { settings: settings.all(), defaults: DEFAULTS, players: store.list() });
+    }
+    if (pathname === '/api/admin/settings' && req.method === 'POST') {
+      return readJsonBody(req, res, (body) => {
+        const r = settings.update(body);
+        if (!r.ok) return sendJson(res, 400, { error: 'bad-settings', key: r.key });
+        return sendJson(res, 200, { settings: r.settings });
+      });
+    }
+    if (pathname === '/api/admin/player' && req.method === 'POST') {
+      return readJsonBody(req, res, (body) => {
+        if (typeof body.ip !== 'string' || !store.get(body.ip)) {
+          return sendJson(res, 404, { error: 'no-player' });
+        }
+        const patch = {};
+        for (const key of Object.keys(body)) {
+          if (key === 'ip') continue;
+          if (key === 'name') {
+            if (typeof body.name !== 'string') return sendJson(res, 400, { error: 'bad-name' });
+            const name = body.name.trim();
+            if (name.length > NAME_MAX || (name !== '' && !NAME_RE.test(name))) {
+              return sendJson(res, 400, { error: 'bad-name' });
+            }
+            patch.name = name === '' ? null : name;
+          } else if (key === 'best' || key === 'total' || key === 'games') {
+            if (!Number.isSafeInteger(body[key]) || body[key] < 0) {
+              return sendJson(res, 400, { error: 'bad-count', key });
+            }
+            patch[key] = body[key];
+          } else {
+            return sendJson(res, 400, { error: 'bad-field', key });
+          }
+        }
+        const p = store.edit(body.ip, patch);
+        return sendJson(res, 200, { player: Object.assign({ ip: body.ip }, p) });
+      });
+    }
+    if (pathname === '/api/admin/delete' && req.method === 'POST') {
+      return readJsonBody(req, res, (body) => {
+        if (typeof body.ip !== 'string' || !store.remove(body.ip)) {
+          return sendJson(res, 404, { error: 'no-player' });
+        }
+        return sendJson(res, 200, { deleted: body.ip });
+      });
+    }
+    const known = [
+      '/api/me', '/api/leaderboard', '/api/config', '/api/session', '/api/score', '/api/name',
+      '/api/admin/state', '/api/admin/settings', '/api/admin/player', '/api/admin/delete',
+    ];
     if (known.includes(pathname)) {
       return sendJson(res, 405, { error: 'method-not-allowed' });
     }
@@ -146,6 +218,13 @@ function createServer({ dataFile = path.join(__dirname, 'data', 'scores.json') }
         return;
       }
       const pathname = (req.url || '/').split('?')[0];
+      // Админка существует только для самого компьютера сервера; остальные видят 404.
+      const isAdmin = pathname === '/admin' || pathname === '/admin.html' || pathname.startsWith('/api/admin/');
+      if (isAdmin && !isLoopback(ip)) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('404 Not Found');
+        return;
+      }
       if (pathname.startsWith('/api/')) {
         handleApi(req, res, pathname, ip);
         return;
@@ -196,4 +275,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { isLocalAddress, createServer, UNLOCK_AT };
+module.exports = { isLocalAddress, isLoopback, createServer, UNLOCK_AT };

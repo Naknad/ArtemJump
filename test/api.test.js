@@ -124,6 +124,39 @@ test('Вася открывается при общем счёте >= 2000', asy
   assert.strictEqual(me.vasyaUnlocked, true);
 });
 
+test('Golden Артём открывается при рекорде >= 5000 и не закрывается', async (t) => {
+  const seed = {
+    version: 1,
+    players: {
+      '127.0.0.1': { name: null, best: 5000, total: 5000, games: 1, firstSeen: 0, lastSeen: 0 },
+    },
+  };
+  const { base } = await startServer(t, seed);
+  let me = await (await fetch(base + '/api/me')).json();
+  assert.strictEqual(me.goldenUnlocked, true);
+  assert.strictEqual(me.goldenAt, 5000);
+  // слабая игра после рекорда не закрывает персонажа
+  me = await (await play(base, 10)).json();
+  assert.strictEqual(me.best, 5000);
+  assert.strictEqual(me.goldenUnlocked, true);
+  const img = await fetch(base + '/resources/Golden_Artem.png');
+  assert.strictEqual(img.status, 200);
+  assert.strictEqual(img.headers.get('content-type'), 'image/png');
+});
+
+test('Golden Артём закрыт, пока рекорд ниже порога', async (t) => {
+  const seed = {
+    version: 1,
+    players: {
+      '127.0.0.1': { name: null, best: 4999, total: 10000, games: 5, firstSeen: 0, lastSeen: 0 },
+    },
+  };
+  const { base } = await startServer(t, seed);
+  const me = await (await fetch(base + '/api/me')).json();
+  assert.strictEqual(me.goldenUnlocked, false);
+  assert.strictEqual(me.vasyaUnlocked, true); // общий счёт большой, а рекорд маленький
+});
+
 test('статика из resources, методы и мусор', async (t) => {
   const { base } = await startServer(t);
   const img = await fetch(base + '/resources/Vasya.png');

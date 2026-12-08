@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>ArtemJump — админка</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #f6f1e3; color: #333; font: 16px/1.45 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; }
+    main { max-width: 780px; margin: 0 auto; padding: 24px 16px 48px; }
+    h1 { font-size: 24px; margin: 0 0 4px; }
+    h2 { font-size: 18px; margin: 0 0 12px; display: flex; align-items: center; gap: 12px; }
+    section { background: #fffdf6; border: 1px solid #e4dcc4; border-radius: 12px; padding: 16px; margin-top: 20px; }
+    .hint { color: #8a8064; font-size: 13px; margin: 6px 0; }
+    #settingsForm { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0 16px; }
+    label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: #6b6248; margin-bottom: 10px; }
+    input { font: inherit; padding: 7px 9px; border: 1px solid #cfc6a8; border-radius: 8px; background: #fff; width: 100%; }
+    input:focus { outline: 2px solid #7ec850; border-color: #7ec850; }
+    button { font: inherit; padding: 8px 16px; border-radius: 8px; border: 1px solid #4c8b2b; background: #7ec850; color: #1e3a0e; cursor: pointer; }
+    button:hover { background: #8fd460; }
+    button.small { padding: 4px 10px; font-size: 13px; background: #fff; border-color: #cfc6a8; color: #5a5136; }
+    button.small:hover { background: #f1ecd9; }
+    button.danger { background: #ef9a9a; border-color: #e57373; color: #7f1616; }
+    button.danger:hover { background: #e57373; }
+    .row { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 4px; }
+    .status { font-size: 13px; }
+    .status.ok { color: #3d7a1f; }
+    .status.err { color: #b3261e; }
+    .tableWrap { overflow-x: auto; }
+    table { border-collapse: collapse; width: 100%; font-size: 14px; }
+    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #e4dcc4; white-space: nowrap; }
+    th.num, td.num { text-align: right; }
+    td input { width: 90px; padding: 4px 6px; }
+    td input[type="text"] { width: 130px; }
+    td.actions button { margin-right: 6px; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>ArtemJump · админка</h1>
+    <p class="hint">Доступна только с компьютера, где запущен сервер. Остальные устройства в сети её не видят.</p>
+
+    <section>
+      <h2>Настройки игры</h2>
+      <form id="settingsForm">
+        <label>Порог Васи (общий счёт)
+          <input id="set-unlockAt" type="number" step="1" min="0" max="1000000" required>
+        </label>
+        <label>Порог Golden Артёма (рекорд за один ран)
+          <input id="set-goldenAt" type="number" step="1" min="0" max="1000000" required>
+        </label>
+        <label>Гравитация
+          <input id="set-gravity" type="number" step="10" min="100" max="20000" required>
+        </label>
+        <label>Скорость прыжка (вверх, &lt;0)
+          <input id="set-jumpV" type="number" step="10" min="-5000" max="-50" required>
+        </label>
+        <label>Скорость пружины (вверх, &lt;0)
+          <input id="set-springV" type="number" step="10" min="-8000" max="-50" required>
+        </label>
+        <label>Скорость движения
+          <input id="set-moveSpeed" type="number" step="10" min="10" max="3000" required>
+        </label>
+        <div class="row">
+          <button type="submit">Сохранить</button>
+          <button type="button" id="defaultsBtn" class="small">По умолчанию</button>
+          <span id="settingsStatus" class="status"></span>
+        </div>
+      </form>
+      <p class="hint">Настройки сохраняются в data/settings.json и переживают перезапуск. Физика подхватывается при старте каждой игры, пороги персонажей — сразу.</p>
+    </section>
+
+    <section>
+      <h2>Игроки <button id="refreshBtn" class="small" type="button">Обновить</button></h2>
+      <div class="tableWrap">
+        <table>
+          <thead>
+            <tr><th>IP</th><th>Имя</th><th class="num">Рекорд</th><th class="num">Общий</th><th class="num">Игры</th><th></th></tr>
+          </thead>
+          <tbody id="playersBody"></tbody>
+        </table>
+      </div>
+      <p id="playersEmpty" class="hint hidden">Пока пусто — никто не играл.</p>
+      <p id="playersStatus" class="status"></p>
+    </section>
+  </main>
+
+  <script>
+    (() => {
+      'use strict';
+      const $ = (id) => document.getElementById(id);
+      const KEYS = ['unlockAt', 'goldenAt', 'gravity', 'jumpV', 'springV', 'moveSpeed'];
+      let defaults = null;
+
+      async function api(path, options) {
+        const r = await fetch(path, options);
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(data.error || 'HTTP ' + r.status);
+        return data;
+      }
+
+      function postJson(path, obj) {
+        return api(path, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(obj),
+        });
+      }
+
+      function status(el, text, ok) {
+        el.textContent = text;
+        el.className = 'status ' + (ok ? 'ok' : 'err');
+      }
+
+      function renderPlayers(players) {
+        const body = $('playersBody');
+        body.textContent = '';
+        $('playersEmpty').classList.toggle('hidden', players.length > 0);
+        for (const p of players) body.appendChild(playerRow(p));
+      }
+
+      function playerRow(p) {
+        const tr = document.createElement('tr');
+        [p.ip, p.name || '—', p.best, p.total, p.games].forEach((v, i) => {
+          const td = document.createElement('td');
+          td.textContent = String(v);
+          if (i >= 2) td.className = 'num';
+          tr.appendChild(td);
+        });
+        const actions = document.createElement('td');
+        actions.className = 'actions';
+        const editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'small';
+        editBtn.textContent = 'Править';
+        editBtn.addEventListener('click', () => editRow(tr, p));
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'small danger';
+        delBtn.textContent = 'Удалить';
+        delBtn.addEventListener('click', async () => {
+          if (!confirm('Удалить игрока ' + (p.name || p.ip) + '?')) return;
+          try {
+            await postJson('/api/admin/delete', { ip: p.ip });
+            status($('playersStatus'), 'Игрок удалён', true);
+            load();
+          } catch (e) {
+            status($('playersStatus'), 'Ошибка: ' + e.message, false);
+          }
+        });
+        actions.append(editBtn, delBtn);
+        tr.appendChild(actions);
+        return tr;
+      }
+
+      function editRow(tr, p) {
+        tr.textContent = '';
+        const ipTd = document.createElement('td');
+        ipTd.textContent = p.ip;
+        tr.appendChild(ipTd);
+        const inputs = {};
+        const defs = [
+          ['name', 'text', p.name || ''],
+          ['best', 'number', p.best],
+          ['total', 'number', p.total],
+          ['games', 'number', p.games],
+        ];
+        for (const [key, type, value] of defs) {
+          const td = document.createElement('td');
+          if (key !== 'name') td.className = 'num';
+          const input = document.createElement('input');
+          input.type = type;
+          if (type === 'number') { input.min = '0'; input.step = '1'; }
+          else { input.maxLength = 20; }
+          input.value = value;
+          inputs[key] = input;
+          td.appendChild(input);
+          tr.appendChild(td);
+        }
+        const actions = document.createElement('td');
+        actions.className = 'actions';
+        const saveBtn = document.createElement('button');
+        saveBtn.type = 'button';
+        saveBtn.className = 'small';
+        saveBtn.textContent = 'Сохранить';
+        saveBtn.addEventListener('click', async () => {
+          const patch = {
+            ip: p.ip,
+            name: inputs.name.value.trim(),
+            best: Number(inputs.best.value),
+            total: Number(inputs.total.value),
+            games: Number(inputs.games.value),
+          };
+          try {
+            await postJson('/api/admin/player', patch);
+            status($('playersStatus'), 'Сохранено', true);
+            load();
+          } catch (e) {
+            status($('playersStatus'), 'Ошибка: ' + e.message, false);
+          }
+        });
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'small';
+        cancelBtn.textContent = 'Отмена';
+        cancelBtn.addEventListener('click', load);
+        actions.append(saveBtn, cancelBtn);
+        tr.appendChild(actions);
+        inputs.name.focus();
+      }
+
+      async function load() {
+        try {
+          const state = await api('/api/admin/state');
+          defaults = state.defaults;
+          for (const key of KEYS) $('set-' + key).value = state.settings[key];
+          renderPlayers(state.players);
+        } catch (e) {
+          status($('settingsStatus'), 'Не удалось загрузить: ' + e.message, false);
+        }
+      }
+
+      $('settingsForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const patch = {};
+        for (const key of KEYS) patch[key] = Number($('set-' + key).value);
+        try {
+          await postJson('/api/admin/settings', patch);
+          status($('settingsStatus'), 'Сохранено', true);
+          load();
+        } catch (err) {
+          status($('settingsStatus'), 'Ошибка: ' + err.message + (err.message === 'bad-settings' ? ' (проверь значения)' : ''), false);
+        }
+      });
+
+      $('defaultsBtn').addEventListener('click', () => {
+        if (!defaults) return;
+        for (const key of KEYS) $('set-' + key).value = defaults[key];
+        status($('settingsStatus'), 'Значения по умолчанию подставлены — не забудь сохранить', true);
+      });
+
+      $('refreshBtn').addEventListener('click', load);
+      load();
+    })();
+  </script>
+</body>
+</html>

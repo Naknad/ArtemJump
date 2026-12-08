@@ -61,6 +61,17 @@ test('некорректный счёт отклоняется', () => {
   }
 });
 
+test('потолок правдоподобия следует за scoreRate', () => {
+  const c = clock();
+  const s = createSessions({ now: c.now, scoreRate: () => 200 });
+  const token = s.issue('10.0.0.1');
+  c.advance(300); // 200*0.3+100 = 160
+  assert.strictEqual(s.consume(token, '10.0.0.1', 160).ok, true);
+  const token2 = s.issue('10.0.0.1');
+  c.advance(300);
+  assert.strictEqual(s.consume(token2, '10.0.0.1', 161).reason, 'implausible');
+});
+
 test('число активных сессий на IP ограничено', () => {
   const c = clock();
   const s = createSessions({ now: c.now, maxPerIp: 3 });

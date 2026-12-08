@@ -3,14 +3,13 @@
 
   const W = 400;
   const H = 640;
-  const GRAVITY = 2000;
-  const JUMP_V = -780;
-  const SPRING_V = -1250;
-  const MOVE_SPEED = 320;
   const PLAT_W = 68;
   const PLAT_H = 14;
   const PLAYER_H = 86;
   const STEP = 1 / 120;
+
+  // Физика приходит с сервера (/api/config): правки админки применяются без перезагрузки.
+  let cfg = { gravity: 2000, jumpV: -780, springV: -1250, moveSpeed: 320 };
 
   const canvas = document.getElementById('game');
   const ctx = canvas.getContext('2d');
@@ -28,16 +27,18 @@
   const boardEmptyEl = document.getElementById('boardEmpty');
   const totalLineEl = document.getElementById('totalLine');
   const unlockHintEl = document.getElementById('unlockHint');
+  const goldenHintEl = document.getElementById('goldenHint');
   const nameInputEl = document.getElementById('nameInput');
   const charBtns = {
     artem: document.getElementById('charArtem'),
     vasya: document.getElementById('charVasya'),
+    golden: document.getElementById('charGolden'),
   };
 
-  const sprites = { artem: null, vasya: null }; // обработанные спрайты из resources/
+  const sprites = { artem: null, vasya: null, golden: null }; // обработанные спрайты из resources/
   let playerW = 30;
   let character = loadChar();
-  let me = { ip: null, name: null, best: 0, total: 0, games: 0, vasyaUnlocked: false, unlockAt: 2000 };
+  let me = { ip: null, name: null, best: 0, total: 0, games: 0, vasyaUnlocked: false, unlockAt: 2000, goldenUnlocked: false, goldenAt: 5000 };
   let runSession = null; // Promise<token|null> текущей игры
 
   let state = 'menu'; // menu | playing | over
@@ -66,7 +67,8 @@
 
   function loadChar() {
     try {
-      return localStorage.getItem('artemjump.char') === 'vasya' ? 'vasya' : 'artem';
+      const c = localStorage.getItem('artemjump.char');
+      return c === 'vasya' || c === 'golden' ? c : 'artem';
     } catch (e) {
       return 'artem';
     }
@@ -175,6 +177,7 @@
   }
   loadSprite('artem', 'resources/Artem.png');
   loadSprite('vasya', 'resources/Vasya.png');
+  loadSprite('golden', 'resources/Golden_Artem.png');
 
   // --- Сервер: общий счёт, рекорды, разблокировка Васи ---
 
@@ -193,9 +196,15 @@
     });
   }
 
+  function refreshConfig() {
+    return api('/api/config').then((c) => { cfg = c; }).catch(() => {});
+  }
+
   function applyMe(data) {
     me = data;
-    if (!me.vasyaUnlocked && character === 'vasya') {
+    const charLocked = (character === 'vasya' && !me.vasyaUnlocked) ||
+      (character === 'golden' && !me.goldenUnlocked);
+    if (charLocked) {
       character = 'artem';
       saveChar(character);
       recalcPlayerW();
@@ -213,17 +222,22 @@
     unlockHintEl.textContent = me.vasyaUnlocked
       ? 'Вася открыт — выбирай персонажа!'
       : `Вася откроется на ${me.unlockAt} очков (сейчас ${me.total})`;
+    goldenHintEl.textContent = me.goldenUnlocked
+      ? 'Golden Артём открыт — выбирай персонажа!'
+      : `Golden Артём откроется при рекорде ${me.goldenAt} очков за один ран (сейчас ${me.best})`;
     if (document.activeElement !== nameInputEl) nameInputEl.value = me.name || '';
     renderCharButtons();
   }
 
   function renderCharButtons() {
-    for (const name of ['artem', 'vasya']) {
+    const labels = { artem: 'Артём', vasya: 'Вася', golden: 'Golden Артём' };
+    for (const name of ['artem', 'vasya', 'golden']) {
       const btn = charBtns[name];
       btn.classList.toggle('selected', character === name);
-      const locked = name === 'vasya' && !me.vasyaUnlocked;
+      const locked = (name === 'vasya' && !me.vasyaUnlocked) ||
+        (name === 'golden' && !me.goldenUnlocked);
       btn.classList.toggle('locked', locked);
-      btn.querySelector('.char-label').textContent = name === 'vasya' && locked ? 'Вася 🔒' : (name === 'vasya' ? 'Вася' : 'Артём');
+      btn.querySelector('.char-label').textContent = locked ? labels[name] + ' 🔒' : labels[name];
       const holder = btn.querySelector('.char-thumb');
       holder.textContent = '';
       const s = sprites[name];
@@ -242,6 +256,7 @@
 
   function selectChar(name) {
     if (name === 'vasya' && !me.vasyaUnlocked) return;
+    if (name === 'golden' && !me.goldenUnlocked) return;
     character = name;
     saveChar(name);
     recalcPlayerW();
@@ -250,6 +265,7 @@
 
   charBtns.artem.addEventListener('click', () => selectChar('artem'));
   charBtns.vasya.addEventListener('click', () => selectChar('vasya'));
+  charBtns.golden.addEventListener('click', () => selectChar('golden'));
 
   nameInputEl.addEventListener('change', () => {
     postJson('/api/name', { name: nameInputEl.value.trim() })
@@ -304,6 +320,7 @@
   });
 
   api('/api/me').then(applyMe).catch(() => {});
+  refreshConfig();
 
   // --- Мир ---
 
@@ -352,7 +369,7 @@
       x: W / 2,
       y: H - 30, // y — позиция ног
       vx: 0,
-      vy: JUMP_V,
+      vy: cfg.jumpV,
       dir: 1,
       startY: H - 30,
       minY: H - 30,
@@ -361,6 +378,7 @@
   }
 
   function start() {
+    refreshConfig();
     reset();
     recalcPlayerW();
     state = 'playing';
@@ -391,11 +409,17 @@
     if (session) {
       session.then((token) => {
         if (!token) return;
-        const wasUnlocked = me.vasyaUnlocked;
+        const wasUnlocked = { vasya: me.vasyaUnlocked, golden: me.goldenUnlocked };
         return postJson('/api/score', { token, score }).then((data) => {
           applyMe(data);
           finalTotalEl.textContent = 'Общий счёт: ' + me.total;
-          if (!wasUnlocked && me.vasyaUnlocked) unlockNoteEl.classList.remove('hidden');
+          const fresh = [];
+          if (!wasUnlocked.vasya && me.vasyaUnlocked) fresh.push('Вася');
+          if (!wasUnlocked.golden && me.goldenUnlocked) fresh.push('Golden Артём');
+          if (fresh.length) {
+            unlockNoteEl.textContent = 'Открыт новый персонаж — ' + fresh.join(' и ') + '!';
+            unlockNoteEl.classList.remove('hidden');
+          }
         });
       }).catch(() => {});
     }
@@ -449,11 +473,11 @@
 
   function update(dt) {
     const dir = inputDir();
-    player.vx += (dir * MOVE_SPEED - player.vx) * Math.min(1, dt * 12);
+    player.vx += (dir * cfg.moveSpeed - player.vx) * Math.min(1, dt * 12);
     if (dir !== 0) player.dir = dir;
 
     const prevFeet = player.y;
-    player.vy += GRAVITY * dt;
+    player.vy += cfg.gravity * dt;
     player.x += player.vx * dt;
     player.y += player.vy * dt;
 
@@ -467,7 +491,7 @@
         if (p.x > W - PLAT_W - 4) { p.x = W - PLAT_W - 4; p.vx = -Math.abs(p.vx); }
       }
       if (p.breaking) {
-        p.fallV += GRAVITY * 0.5 * dt;
+        p.fallV += cfg.gravity * 0.5 * dt;
         p.y += p.fallV * dt;
         p.alpha -= dt * 2;
       }
@@ -486,7 +510,7 @@
           player.y = p.y;
           const onSpring = p.spring &&
             player.x > p.x + p.springX - 8 && player.x < p.x + p.springX + 24;
-          player.vy = onSpring ? SPRING_V : JUMP_V;
+          player.vy = onSpring ? cfg.springV : cfg.jumpV;
           break;
         }
       }

@@ -103,6 +103,8 @@ body {
 
 #charSelect {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 12px;
 }
 
@@ -125,6 +127,11 @@ body {
 .overlay button.char-btn.selected {
   border-color: #6fbf44;
   background: #fff;
+}
+
+.overlay button.char-btn.golden.selected {
+  border-color: #e0a92e;
+  background: #fff8e6;
 }
 
 .overlay button.char-btn.locked {
