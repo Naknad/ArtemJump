@@ -14,6 +14,8 @@
   const canvas = document.getElementById('game');
   const ctx = canvas.getContext('2d');
   const wrap = document.getElementById('wrap');
+  const hudEl = document.getElementById('hud');
+  const zoneEl = document.getElementById('zone');
   const scoreEl = document.getElementById('score');
   const bestEl = document.getElementById('best');
   const menuEl = document.getElementById('menu');
@@ -34,16 +36,22 @@
     vasya: document.getElementById('charVasya'),
     golden: document.getElementById('charGolden'),
   };
+  // Epic Вася секретный: у всех, кроме владельца, кнопки и подсказки не существует.
+  let epicBtn = null;
+  let epicHintEl = null;
 
-  const sprites = { artem: null, vasya: null, golden: null }; // обработанные спрайты из resources/
+  const sprites = { artem: null, vasya: null, golden: null, epic: null }; // обработанные спрайты из resources/
+  let epicSpriteRequested = false;
   let playerW = 30;
   let character = loadChar();
-  let me = { ip: null, name: null, best: 0, total: 0, games: 0, vasyaUnlocked: false, unlockAt: 2000, goldenUnlocked: false, goldenAt: 5000 };
+  let me = { ip: null, name: null, best: 0, total: 0, games: 0, vasyaUnlocked: false, unlockAt: 2000, goldenUnlocked: false, goldenAt: 5000, epicUnlocked: false };
   let runSession = null; // Promise<token|null> текущей игры
 
   let state = 'menu'; // menu | playing | over
   let player, platforms, cameraY, topY, best, meters;
   let lastScoreShown = -1;
+  let lastZone = 0;
+  let zoneTimer = 0;
 
   const keys = new Set();
   const pointers = new Map(); // pointerId -> 'left' | 'right'
@@ -68,7 +76,7 @@
   function loadChar() {
     try {
       const c = localStorage.getItem('artemjump.char');
-      return c === 'vasya' || c === 'golden' ? c : 'artem';
+      return c === 'vasya' || c === 'golden' || c === 'epic' ? c : 'artem';
     } catch (e) {
       return 'artem';
     }
@@ -178,6 +186,43 @@
   loadSprite('artem', 'resources/Artem.png');
   loadSprite('vasya', 'resources/Vasya.png');
   loadSprite('golden', 'resources/Golden_Artem.png');
+  // Epic Вася грузится только у владельца: остальным сервер отдаёт 404.
+  function loadEpicSprite() {
+    if (epicSpriteRequested) return;
+    epicSpriteRequested = true;
+    loadSprite('epic', 'resources/Epic_Vasya.png');
+  }
+
+  function ensureEpicUi() {
+    if (epicBtn) return;
+    epicBtn = document.createElement('button');
+    epicBtn.id = 'charEpic';
+    epicBtn.type = 'button';
+    epicBtn.className = 'char-btn epic';
+    const thumb = document.createElement('span');
+    thumb.className = 'char-thumb';
+    const label = document.createElement('span');
+    label.className = 'char-label';
+    label.textContent = 'Epic Вася';
+    epicBtn.append(thumb, label);
+    epicBtn.addEventListener('click', () => selectChar('epic'));
+    document.getElementById('charSelect').appendChild(epicBtn);
+    charBtns.epic = epicBtn;
+    epicHintEl = document.createElement('p');
+    epicHintEl.id = 'epicHint';
+    epicHintEl.className = 'hint';
+    epicHintEl.textContent = 'Epic Вася — секретный персонаж владельца сервера';
+    goldenHintEl.after(epicHintEl);
+  }
+
+  function removeEpicUi() {
+    if (!epicBtn) return;
+    epicBtn.remove();
+    epicHintEl.remove();
+    epicBtn = null;
+    epicHintEl = null;
+    delete charBtns.epic;
+  }
 
   // --- Сервер: общий счёт, рекорды, разблокировка Васи ---
 
@@ -202,8 +247,15 @@
 
   function applyMe(data) {
     me = data;
+    if (me.epicUnlocked) {
+      ensureEpicUi();
+      loadEpicSprite();
+    } else {
+      removeEpicUi();
+    }
     const charLocked = (character === 'vasya' && !me.vasyaUnlocked) ||
-      (character === 'golden' && !me.goldenUnlocked);
+      (character === 'golden' && !me.goldenUnlocked) ||
+      (character === 'epic' && !me.epicUnlocked);
     if (charLocked) {
       character = 'artem';
       saveChar(character);
@@ -230,14 +282,15 @@
   }
 
   function renderCharButtons() {
-    const labels = { artem: 'Артём', vasya: 'Вася', golden: 'Golden Артём' };
-    for (const name of ['artem', 'vasya', 'golden']) {
+    const labels = { artem: 'Артём', vasya: 'Вася', golden: 'Golden Артём', epic: 'Epic Вася' };
+    for (const name of Object.keys(charBtns)) {
       const btn = charBtns[name];
       btn.classList.toggle('selected', character === name);
       const locked = (name === 'vasya' && !me.vasyaUnlocked) ||
-        (name === 'golden' && !me.goldenUnlocked);
+        (name === 'golden' && !me.goldenUnlocked) ||
+        (name === 'epic' && !me.epicUnlocked);
       btn.classList.toggle('locked', locked);
-      btn.querySelector('.char-label').textContent = locked ? labels[name] + ' 🔒' : labels[name];
+      btn.querySelector('.char-label').textContent = locked ? labels[name] + ' (закрыт)' : labels[name];
       const holder = btn.querySelector('.char-thumb');
       holder.textContent = '';
       const s = sprites[name];
@@ -248,8 +301,6 @@
         c.height = th;
         c.getContext('2d').drawImage(s.canvas, 0, 0, c.width, th);
         holder.appendChild(c);
-      } else {
-        holder.textContent = '🙂';
       }
     }
   }
@@ -257,6 +308,7 @@
   function selectChar(name) {
     if (name === 'vasya' && !me.vasyaUnlocked) return;
     if (name === 'golden' && !me.goldenUnlocked) return;
+    if (name === 'epic' && !me.epicUnlocked) return;
     character = name;
     saveChar(name);
     recalcPlayerW();
@@ -361,6 +413,9 @@
     platforms = [];
     meters = 0;
     lastScoreShown = -1;
+    lastZone = 0;
+    applyZoneHud();
+    zoneEl.classList.remove('show');
     cameraY = 0;
     const base = makePlatform(W / 2 - 60, H - 30, 'normal');
     platforms.push(base);
@@ -523,6 +578,16 @@
       meters = Math.floor((player.startY - player.minY) / 10);
     }
 
+    const zone = Math.floor(meters / 800) % THEMES.length;
+    if (zone !== lastZone) {
+      lastZone = zone;
+      applyZoneHud();
+      zoneEl.textContent = THEMES[zone].name;
+      zoneEl.classList.add('show');
+      clearTimeout(zoneTimer);
+      zoneTimer = setTimeout(() => zoneEl.classList.remove('show'), 1600);
+    }
+
     const target = player.y - H * 0.45;
     if (target < cameraY) cameraY = target;
     generate(cameraY - 200);
@@ -531,6 +596,46 @@
   }
 
   // --- Отрисовка ---
+
+  // Локации сменяются каждые 800 очков по кругу: задник + стиль платформ.
+  const THEMES = [
+    {
+      name: 'Лужайка', sky: ['#f9f5ea', '#efe7d2'], grid: 'rgba(120, 105, 80, 0.12)',
+      hud: '#4a4237', dark: false, stars: false,
+      plat: { normal: ['#7ec850', '#4c8b2b'], moving: ['#5aa7e8', '#2f6ea8'], breakable: ['#b07a45', '#7c5228', '#5d3d1c'] },
+    },
+    {
+      name: 'Пустыня', sky: ['#ffe9c0', '#ffce85'], grid: 'rgba(150, 110, 50, 0.16)',
+      hud: '#5a4632', dark: false, stars: false,
+      plat: { normal: ['#e8b04a', '#a8752c'], moving: ['#e8795a', '#a84a2f'], breakable: ['#c98d5a', '#8a5a30', '#6b4423'] },
+    },
+    {
+      name: 'Ночь', sky: ['#2a3a6e', '#0f1735'], grid: 'rgba(255, 255, 255, 0.07)',
+      hud: '#e8e4f6', dark: true, stars: true,
+      plat: { normal: ['#7a6fe8', '#4a3fa8'], moving: ['#4fc3f7', '#2a7aa8'], breakable: ['#8a6a9e', '#5a4470', '#3d2d52'] },
+    },
+    {
+      name: 'Ледник', sky: ['#eef8ff', '#c9e5fa'], grid: 'rgba(70, 120, 170, 0.16)',
+      hud: '#2e4a5e', dark: false, stars: false,
+      plat: { normal: ['#9fd8ef', '#5a9ec4'], moving: ['#6fb7e8', '#3a7aa8'], breakable: ['#b8c8d8', '#7a8ea0', '#5a6e80'] },
+    },
+    {
+      name: 'Космос', sky: ['#1a0b33', '#04010e'], grid: 'rgba(180, 120, 255, 0.09)',
+      hud: '#f0e6ff', dark: true, stars: true,
+      plat: { normal: ['#c05ae8', '#7a2fa8'], moving: ['#5ae8c0', '#2fa87a'], breakable: ['#8a5ac4', '#5a2f8a', '#3d1f66'] },
+    },
+  ];
+
+  const STARS = [];
+  for (let i = 0; i < 60; i++) {
+    STARS.push({ x: rand(0, W), y: rand(0, H), r: rand(0.6, 1.8), tw: rand(0, Math.PI * 2) });
+  }
+
+  function applyZoneHud() {
+    const th = THEMES[lastZone];
+    hudEl.style.color = th.hud;
+    hudEl.style.textShadow = th.dark ? '0 1px 3px rgba(0, 0, 0, 0.8)' : '0 1px 0 rgba(255, 255, 255, 0.6)';
+  }
 
   function rr(x, y, w, h, r) {
     ctx.beginPath();
@@ -545,21 +650,18 @@
   function drawPlatform(p) {
     const y = p.y - cameraY;
     ctx.globalAlpha = Math.max(0, p.alpha);
-    let fill, stroke;
-    if (p.type === 'moving') { fill = '#5aa7e8'; stroke = '#2f6ea8'; }
-    else if (p.type === 'breakable') { fill = '#b07a45'; stroke = '#7c5228'; }
-    else { fill = '#7ec850'; stroke = '#4c8b2b'; }
+    const pal = THEMES[lastZone].plat[p.type] || THEMES[lastZone].plat.normal;
     rr(p.x, y, PLAT_W, PLAT_H, 7);
-    ctx.fillStyle = fill;
+    ctx.fillStyle = pal[0];
     ctx.fill();
     ctx.lineWidth = 2;
-    ctx.strokeStyle = stroke;
+    ctx.strokeStyle = pal[1];
     ctx.stroke();
     if (p.type === 'breakable') {
       ctx.beginPath();
       ctx.moveTo(p.x + PLAT_W * 0.4, y + 2);
       ctx.lineTo(p.x + PLAT_W * 0.55, y + PLAT_H - 2);
-      ctx.strokeStyle = '#5d3d1c';
+      ctx.strokeStyle = pal[2];
       ctx.stroke();
     }
     if (p.spring) {
@@ -595,9 +697,27 @@
   }
 
   function render() {
-    ctx.fillStyle = '#f6f1e3';
+    const th = THEMES[lastZone];
+    if (!th.grad) {
+      th.grad = ctx.createLinearGradient(0, 0, 0, H);
+      th.grad.addColorStop(0, th.sky[0]);
+      th.grad.addColorStop(1, th.sky[1]);
+    }
+    ctx.fillStyle = th.grad;
     ctx.fillRect(0, 0, W, H);
-    ctx.strokeStyle = 'rgba(120, 105, 80, 0.12)';
+    if (th.stars) {
+      const now = performance.now() / 700;
+      ctx.fillStyle = '#fff';
+      for (const s of STARS) {
+        const sy = (((s.y - cameraY * 0.25) % H) + H) % H;
+        ctx.globalAlpha = 0.35 + 0.45 * (0.5 + 0.5 * Math.sin(now + s.tw));
+        ctx.beginPath();
+        ctx.arc(s.x, sy, s.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+    ctx.strokeStyle = th.grid;
     ctx.lineWidth = 1;
     const off = ((cameraY % 40) + 40) % 40;
     ctx.beginPath();

@@ -24,6 +24,8 @@ const FILES = {
   '/resources/Artem.png': { file: 'resources/Artem.png', type: 'image/png' },
   '/resources/Vasya.png': { file: 'resources/Vasya.png', type: 'image/png' },
   '/resources/Golden_Artem.png': { file: 'resources/Golden_Artem.png', type: 'image/png' },
+  '/resources/Epic_Vasya.png': { file: 'resources/Epic_Vasya.png', type: 'image/png' },
+  '/resources/background.jpg': { file: 'resources/background.jpg', type: 'image/jpeg' },
 };
 
 function sendJson(res, status, obj, extraHeaders) {
@@ -35,8 +37,8 @@ function sendJson(res, status, obj, extraHeaders) {
   res.end(JSON.stringify(obj));
 }
 
-function playerStats(ip, p, unlockAt, goldenAt) {
-  return {
+function playerStats(ip, p, unlockAt, goldenAt, epicUnlocked) {
+  const stats = {
     ip,
     name: p.name,
     best: p.best,
@@ -48,6 +50,9 @@ function playerStats(ip, p, unlockAt, goldenAt) {
     goldenUnlocked: p.best >= goldenAt,
     goldenAt,
   };
+  // Секретный скин владельца: остальным поле не отдаём вовсе.
+  if (epicUnlocked) stats.epicUnlocked = true;
+  return stats;
 }
 
 // Читает и парсит JSON-тело с жёстким лимитом размера; ошибки отвечает сам.
@@ -110,7 +115,7 @@ function createServer({
     if (pathname === '/api/me' && req.method === 'GET') {
       if (!limitRead.allow(ip)) return sendJson(res, 429, { error: 'rate-limited' });
       const { unlockAt, goldenAt } = settings.all();
-      return sendJson(res, 200, playerStats(ip, store.touch(ip), unlockAt, goldenAt));
+      return sendJson(res, 200, playerStats(ip, store.touch(ip), unlockAt, goldenAt, isLoopback(ip)));
     }
     if (pathname === '/api/leaderboard' && req.method === 'GET') {
       if (!limitRead.allow(ip)) return sendJson(res, 429, { error: 'rate-limited' });
@@ -137,7 +142,7 @@ function createServer({
         }
         const p = store.addScore(ip, body.score);
         const { unlockAt, goldenAt } = settings.all();
-        return sendJson(res, 200, Object.assign(playerStats(ip, p, unlockAt, goldenAt), { record: p.record }));
+        return sendJson(res, 200, Object.assign(playerStats(ip, p, unlockAt, goldenAt, isLoopback(ip)), { record: p.record }));
       });
     }
     if (pathname === '/api/name' && req.method === 'POST') {
@@ -225,6 +230,12 @@ function createServer({
         res.end('404 Not Found');
         return;
       }
+      // Спрайт Epic Васи существует только для владельца, как и админка.
+      if (pathname === '/resources/Epic_Vasya.png' && !isLoopback(ip)) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('404 Not Found');
+        return;
+      }
       if (pathname.startsWith('/api/')) {
         handleApi(req, res, pathname, ip);
         return;
@@ -266,6 +277,14 @@ function createServer({
 
 if (require.main === module) {
   const server = createServer();
+  // Автозапуск при входе в систему не должен плодить дубли: порт занят — уже работаем.
+  server.on('error', (e) => {
+    if (e.code === 'EADDRINUSE') {
+      console.log(`Порт ${PORT} уже занят — ArtemJump уже запущен, выходим.`);
+      process.exit(0);
+    }
+    throw e;
+  });
   server.listen(PORT, () => {
     console.log('ArtemJump запущен (доступен только из локальной сети):');
     console.log(`  http://localhost:${PORT}`);
