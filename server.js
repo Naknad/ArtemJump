@@ -8,6 +8,7 @@ const { createRateLimiter } = require('./lib/ratelimit');
 const { createStore, NAME_MAX } = require('./lib/store');
 const { createSessions } = require('./lib/sessions');
 const { createSettings, DEFAULTS } = require('./lib/settings');
+const { SKINS, skinAccess } = require('./lib/skins');
 
 const PORT = Number(process.env.PORT) || 3000;
 const UNLOCK_AT = DEFAULTS.unlockAt; // порог по умолчанию; текущее значение живёт в settings
@@ -25,6 +26,7 @@ const FILES = {
   '/resources/Vasya.png': { file: 'resources/Vasya.png', type: 'image/png' },
   '/resources/Golden_Artem.png': { file: 'resources/Golden_Artem.png', type: 'image/png' },
   '/resources/Epic_Vasya.png': { file: 'resources/Epic_Vasya.png', type: 'image/png' },
+  '/resources/Arthas.png': { file: 'resources/Arthas.png', type: 'image/png' },
   '/resources/background.jpg': { file: 'resources/background.jpg', type: 'image/jpeg' },
 };
 
@@ -37,21 +39,21 @@ function sendJson(res, status, obj, extraHeaders) {
   res.end(JSON.stringify(obj));
 }
 
-function playerStats(ip, p, unlockAt, goldenAt, epicUnlocked) {
+function playerStats(ip, p, unlockAt, goldenAt, loopback) {
+  const access = skinAccess(ip, p, unlockAt, goldenAt, loopback);
   const stats = {
     ip,
     name: p.name,
     best: p.best,
     total: p.total,
     games: p.games,
-    vasyaUnlocked: p.total >= unlockAt,
+    vasyaUnlocked: access.vasya,
     unlockAt,
-    // best — максимум за всё время и в игре не убывает, поэтому раз открыт — навсегда.
-    goldenUnlocked: p.best >= goldenAt,
+    goldenUnlocked: access.golden,
     goldenAt,
+    arthasUnlocked: access.arthas,
   };
-  // Секретный скин владельца: остальным поле не отдаём вовсе.
-  if (epicUnlocked) stats.epicUnlocked = true;
+  if (access.epic) stats.epicUnlocked = true;
   return stats;
 }
 
@@ -140,9 +142,9 @@ function createServer({
           const status = result.reason === 'bad-score' || result.reason === 'implausible' ? 400 : 403;
           return sendJson(res, status, { error: result.reason });
         }
-        const p = store.addScore(ip, body.score);
+        const added = store.addScore(ip, body.score);
         const { unlockAt, goldenAt } = settings.all();
-        return sendJson(res, 200, Object.assign(playerStats(ip, p, unlockAt, goldenAt, isLoopback(ip)), { record: p.record }));
+        return sendJson(res, 200, Object.assign(playerStats(ip, store.get(ip), unlockAt, goldenAt, isLoopback(ip)), { record: added.record }));
       });
     }
     if (pathname === '/api/name' && req.method === 'POST') {
@@ -159,7 +161,11 @@ function createServer({
     }
     // --- Админка: доступ только с loopback (гейт в основном обработчике) ---
     if (pathname === '/api/admin/state' && req.method === 'GET') {
-      return sendJson(res, 200, { settings: settings.all(), defaults: DEFAULTS, players: store.list() });
+      const { unlockAt, goldenAt } = settings.all();
+      const players = store.list().map((p) => Object.assign(p, {
+        access: skinAccess(p.ip, p, unlockAt, goldenAt, isLoopback(p.ip)),
+      }));
+      return sendJson(res, 200, { settings: settings.all(), defaults: DEFAULTS, players });
     }
     if (pathname === '/api/admin/settings' && req.method === 'POST') {
       return readJsonBody(req, res, (body) => {
@@ -188,6 +194,16 @@ function createServer({
               return sendJson(res, 400, { error: 'bad-count', key });
             }
             patch[key] = body[key];
+          } else if (key === 'skins') {
+            if (!body.skins || typeof body.skins !== 'object' || Array.isArray(body.skins)) {
+              return sendJson(res, 400, { error: 'bad-skins' });
+            }
+            for (const skin of Object.keys(body.skins)) {
+              if (!SKINS.includes(skin) || typeof body.skins[skin] !== 'boolean') {
+                return sendJson(res, 400, { error: 'bad-skins', key: skin });
+              }
+            }
+            patch.skins = Object.assign({}, store.get(body.ip).skins, body.skins);
           } else {
             return sendJson(res, 400, { error: 'bad-field', key });
           }
@@ -226,12 +242,6 @@ function createServer({
       // Админка существует только для самого компьютера сервера; остальные видят 404.
       const isAdmin = pathname === '/admin' || pathname === '/admin.html' || pathname.startsWith('/api/admin/');
       if (isAdmin && !isLoopback(ip)) {
-        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-        res.end('404 Not Found');
-        return;
-      }
-      // Спрайт Epic Васи существует только для владельца, как и админка.
-      if (pathname === '/resources/Epic_Vasya.png' && !isLoopback(ip)) {
         res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
         res.end('404 Not Found');
         return;

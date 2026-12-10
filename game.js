@@ -35,16 +35,15 @@
     artem: document.getElementById('charArtem'),
     vasya: document.getElementById('charVasya'),
     golden: document.getElementById('charGolden'),
+    arthas: document.getElementById('charArthas'),
   };
-  // Epic Вася секретный: у всех, кроме владельца, кнопки и подсказки не существует.
   let epicBtn = null;
   let epicHintEl = null;
 
-  const sprites = { artem: null, vasya: null, golden: null, epic: null }; // обработанные спрайты из resources/
-  let epicSpriteRequested = false;
+  const sprites = { artem: null, vasya: null, golden: null, epic: null, arthas: null };
   let playerW = 30;
   let character = loadChar();
-  let me = { ip: null, name: null, best: 0, total: 0, games: 0, vasyaUnlocked: false, unlockAt: 2000, goldenUnlocked: false, goldenAt: 5000, epicUnlocked: false };
+  let me = { ip: null, name: null, best: 0, total: 0, games: 0, vasyaUnlocked: false, unlockAt: 2000, goldenUnlocked: false, goldenAt: 5000, epicUnlocked: false, arthasUnlocked: false };
   let runSession = null; // Promise<token|null> текущей игры
 
   let state = 'menu'; // menu | playing | over
@@ -76,7 +75,7 @@
   function loadChar() {
     try {
       const c = localStorage.getItem('artemjump.char');
-      return c === 'vasya' || c === 'golden' || c === 'epic' ? c : 'artem';
+      return c === 'vasya' || c === 'golden' || c === 'epic' || c === 'arthas' ? c : 'artem';
     } catch (e) {
       return 'artem';
     }
@@ -186,12 +185,8 @@
   loadSprite('artem', 'resources/Artem.png');
   loadSprite('vasya', 'resources/Vasya.png');
   loadSprite('golden', 'resources/Golden_Artem.png');
-  // Epic Вася грузится только у владельца: остальным сервер отдаёт 404.
-  function loadEpicSprite() {
-    if (epicSpriteRequested) return;
-    epicSpriteRequested = true;
-    loadSprite('epic', 'resources/Epic_Vasya.png');
-  }
+  loadSprite('epic', 'resources/Epic_Vasya.png');
+  loadSprite('arthas', 'resources/Arthas.png');
 
   function ensureEpicUi() {
     if (epicBtn) return;
@@ -245,18 +240,22 @@
     return api('/api/config').then((c) => { cfg = c; }).catch(() => {});
   }
 
+  function charAllowed(name) {
+    if (name === 'vasya') return !!me.vasyaUnlocked;
+    if (name === 'golden') return !!me.goldenUnlocked;
+    if (name === 'epic') return !!me.epicUnlocked;
+    if (name === 'arthas') return !!me.arthasUnlocked;
+    return true;
+  }
+
   function applyMe(data) {
     me = data;
     if (me.epicUnlocked) {
       ensureEpicUi();
-      loadEpicSprite();
     } else {
       removeEpicUi();
     }
-    const charLocked = (character === 'vasya' && !me.vasyaUnlocked) ||
-      (character === 'golden' && !me.goldenUnlocked) ||
-      (character === 'epic' && !me.epicUnlocked);
-    if (charLocked) {
+    if (!charAllowed(character)) {
       character = 'artem';
       saveChar(character);
       recalcPlayerW();
@@ -282,13 +281,11 @@
   }
 
   function renderCharButtons() {
-    const labels = { artem: 'Артём', vasya: 'Вася', golden: 'Golden Артём', epic: 'Epic Вася' };
+    const labels = { artem: 'Артём', vasya: 'Вася', golden: 'Golden Артём', epic: 'Epic Вася', arthas: 'Артас' };
     for (const name of Object.keys(charBtns)) {
       const btn = charBtns[name];
       btn.classList.toggle('selected', character === name);
-      const locked = (name === 'vasya' && !me.vasyaUnlocked) ||
-        (name === 'golden' && !me.goldenUnlocked) ||
-        (name === 'epic' && !me.epicUnlocked);
+      const locked = !charAllowed(name);
       btn.classList.toggle('locked', locked);
       btn.querySelector('.char-label').textContent = locked ? labels[name] + ' (закрыт)' : labels[name];
       const holder = btn.querySelector('.char-thumb');
@@ -306,9 +303,7 @@
   }
 
   function selectChar(name) {
-    if (name === 'vasya' && !me.vasyaUnlocked) return;
-    if (name === 'golden' && !me.goldenUnlocked) return;
-    if (name === 'epic' && !me.epicUnlocked) return;
+    if (!charAllowed(name)) return;
     character = name;
     saveChar(name);
     recalcPlayerW();
@@ -318,6 +313,7 @@
   charBtns.artem.addEventListener('click', () => selectChar('artem'));
   charBtns.vasya.addEventListener('click', () => selectChar('vasya'));
   charBtns.golden.addEventListener('click', () => selectChar('golden'));
+  charBtns.arthas.addEventListener('click', () => selectChar('arthas'));
 
   nameInputEl.addEventListener('change', () => {
     postJson('/api/name', { name: nameInputEl.value.trim() })
@@ -433,6 +429,10 @@
   }
 
   function start() {
+    if (!charAllowed(character)) {
+      character = 'artem';
+      saveChar(character);
+    }
     refreshConfig();
     reset();
     recalcPlayerW();
@@ -464,13 +464,15 @@
     if (session) {
       session.then((token) => {
         if (!token) return;
-        const wasUnlocked = { vasya: me.vasyaUnlocked, golden: me.goldenUnlocked };
+        const wasUnlocked = { vasya: me.vasyaUnlocked, golden: me.goldenUnlocked, arthas: me.arthasUnlocked, epic: !!me.epicUnlocked };
         return postJson('/api/score', { token, score }).then((data) => {
           applyMe(data);
           finalTotalEl.textContent = 'Общий счёт: ' + me.total;
           const fresh = [];
           if (!wasUnlocked.vasya && me.vasyaUnlocked) fresh.push('Вася');
           if (!wasUnlocked.golden && me.goldenUnlocked) fresh.push('Golden Артём');
+          if (!wasUnlocked.arthas && me.arthasUnlocked) fresh.push('Артас');
+          if (!wasUnlocked.epic && me.epicUnlocked) fresh.push('Epic Вася');
           if (fresh.length) {
             unlockNoteEl.textContent = 'Открыт новый персонаж — ' + fresh.join(' и ') + '!';
             unlockNoteEl.classList.remove('hidden');

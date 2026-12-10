@@ -140,6 +140,11 @@ body {
   background: #f4ecff;
 }
 
+.overlay button.char-btn.arthas.selected {
+  border-color: #c0392b;
+  background: #fdeeee;
+}
+
 #zone {
   position: absolute;
   top: 52px;

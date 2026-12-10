@@ -31,7 +31,7 @@ test('Epic Вася открыт владельцу: флаг в /api/me и сп
   assert.strictEqual(img.headers.get('content-type'), 'image/png');
 });
 
-test('Epic Вася невидим для LAN: ни флага, ни спрайта, ни намёка', async (t) => {
+test('Epic Вася не открыт LAN-игроку: поля нет, но спрайты отдаются всем', async (t) => {
   const lan = lanAddresses()[0];
   if (!lan) return t.skip('нет LAN-адреса на этой машине');
   const seed = {
@@ -42,10 +42,11 @@ test('Epic Вася невидим для LAN: ни флага, ни спрай�
   };
   const base = await startServer(t, lan, seed);
   const me = await (await fetch(base + '/api/me')).json();
-  // Никакие очки не открывают админский скин — только loopback; поля нет вовсе.
   assert.ok(!('epicUnlocked' in me));
   assert.strictEqual(me.vasyaUnlocked, true);
   assert.strictEqual(me.goldenUnlocked, true);
-  assert.strictEqual((await fetch(base + '/resources/Epic_Vasya.png')).status, 404);
+  assert.strictEqual(me.arthasUnlocked, lan === '192.168.25.59');
+  assert.strictEqual((await fetch(base + '/resources/Epic_Vasya.png')).status, 200);
+  assert.strictEqual((await fetch(base + '/resources/Arthas.png')).status, 200);
   assert.strictEqual((await fetch(base + '/admin')).status, 404);
 });
